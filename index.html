@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Commitment & Daily Goal Register</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Firebase Configuration
+        // Supports "local preview" when __firebase_config is not injected.
+        let firebaseConfig = null;
+        let app = null;
+        let auth = null;
+        let db = null;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'daily-goal-rhythm-v3';
+
+        try {
+            if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                firebaseConfig = typeof __firebase_config === 'string'
+                    ? JSON.parse(__firebase_config)
+                    : __firebase_config;
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+            } else {
+                console.warn('No __firebase_config provided; running in local preview mode with no cloud sync.');
+            }
+        } catch (e) {
+            console.error('Firebase init failed; running in local preview mode.', e);
+        }
+
+        // Global instances for the app logic
+        window.firebaseData = { auth, db, appId };
+        window.__LOCAL_PREVIEW__ = !auth || !db;
+    </script>
+    <!-- Chosen Palette: Warm Neutrals (Stone) with Emerald, Amber, and Indigo accents -->
+    <!-- Application Structure Plan: 
+         - A daily-goal centric dashboard where the user sets a "Big Win" for each day.
+         - Persistence: Every check and text input is synced to Firestore in real-time.
+         - Week Management: Users can "Archive" the current week, which moves the data to a "Commitment Gallery" and resets for a new week.
+         - Streaks: Visualized per routine to show consecutive days of discipline.
+    -->
+    <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+    <style>
+        .chart-container {
+            position: relative;
+            width: 100%;
+            max-width: 800px;
+            margin-left: auto;
+            margin-right: auto;
+            height: 250px;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #fafaf9; 
+            color: #292524; 
+        }
+        .toggle-circle { transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); user-select: none; }
+        .toggle-circle.active { transform: scale(1.1); box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); }
+        .input-ghost {
+            background: transparent;
+            border: none;
+            border-bottom: 2px dashed #e7e5e4;
+            outline: none;
+            transition: border-color 0.2s ease;
+        }
+        .input-ghost:focus { border-bottom-color: #a8a29e; }
+        .modal-overlay { background-color: rgba(0, 0, 0, 0.3); backdrop-filter: blur(8px); }
+        .streak-fire { animation: pulse-fire 2s infinite; }
+        @keyframes pulse-fire {
+            0%, 100% { transform: scale(1); opacity: 0.8; }
+            50% { transform: scale(1.2); opacity: 1; }
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+
+    <div id="app" class="max-w-6xl mx-auto space-y-8 opacity-0 transition-opacity duration-700">
+        
+        <!-- Header -->
+        <header class="bg-white p-8 rounded-[2rem] border border-stone-200 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6">
+            <div class="space-y-1">
+                <h1 class="text-3xl font-black tracking-tight text-stone-800">Rhythm Register</h1>
+                <p class="text-stone-400 text-sm font-medium">Daily Goals × Consistent Rhythms</p>
+                <div class="flex items-center gap-2 pt-3">
+                    <span class="text-[10px] font-bold text-stone-400 uppercase tracking-widest">Active Week:</span>
+                    <input type="text" id="weekOfInput" class="input-ghost text-stone-700 font-bold px-2 w-48" placeholder="Current Week Range">
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-4">
+                <div id="syncStatus" class="text-[10px] font-bold text-stone-300 uppercase">Synced to Cloud</div>
+                <button onclick="archiveCurrentWeek()" class="bg-stone-900 hover:bg-black text-white px-6 py-3 rounded-2xl text-sm font-bold transition-all shadow-xl hover:-translate-y-1">
+                    Archive & Start New Week ✨
+                </button>
+            </div>
+        </header>
+
+        <!-- Daily Big Wins -->
+        <section class="space-y-4">
+            <h2 class="text-xl font-black text-stone-800 px-2 flex items-center gap-2">
+                🎯 Daily Big Wins
+                <span class="text-[10px] font-bold text-stone-400 bg-stone-100 px-2 py-0.5 rounded-full">CORE FOCUS</span>
+            </h2>
+            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4" id="dailyGoalsGrid">
+                <!-- Goals Cards Injected Here -->
+            </div>
+        </section>
+
+        <!-- Insights & Momentum -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <section class="lg:col-span-2 bg-white rounded-[2rem] shadow-sm border border-stone-200 p-8">
+                <div class="flex justify-between items-center mb-6">
+                    <h2 class="text-lg font-bold text-stone-800">Weekly Momentum</h2>
+                    <div id="overallScore" class="text-xs font-black text-stone-500 bg-stone-100 px-4 py-1.5 rounded-full"></div>
+                </div>
+                <div class="chart-container">
+                    <canvas id="progressChart"></canvas>
+                </div>
+            </section>
+            
+            <section class="bg-stone-900 text-stone-100 rounded-[2.5rem] p-8 flex flex-col justify-between shadow-2xl relative overflow-hidden">
+                <div class="relative z-10">
+                    <h2 class="text-xl font-bold mb-1 flex items-center gap-2">Gemini Review ✨</h2>
+                    <p class="text-stone-500 text-[10px] font-bold uppercase tracking-widest mb-6">Intelligence layer</p>
+                    <div id="aiSummary" class="text-sm leading-relaxed text-stone-300 italic min-h-[120px]">
+                        Syncing your data... Once ready, click below for a full analysis of your daily goal alignment.
+                    </div>
+                </div>
+                <div class="pt-8 relative z-10 flex flex-col gap-3">
+                    <button onclick="runGeminiReview()" class="w-full bg-emerald-500 hover:bg-emerald-400 text-stone-950 py-3 rounded-2xl font-bold transition-all text-sm shadow-lg shadow-emerald-900/20">Analyze Alignment</button>
+                    <button onclick="playMotivation()" class="w-full bg-stone-800 hover:bg-stone-700 text-stone-200 py-3 rounded-2xl font-bold transition-all text-sm border border-stone-700">Audio Spark ✨</button>
+                </div>
+                <!-- Background Decoration -->
+                <div class="absolute -right-10 -bottom-10 w-40 h-40 bg-stone-800 rounded-full blur-3xl opacity-50"></div>
+            </section>
+        </div>
+
+        <!-- Rhythms -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="bg-white rounded-[2rem] border border-stone-200 p-8 border-t-4 border-t-amber-400">
+                <h3 class="text-md font-black text-stone-800 mb-8 flex justify-between items-center">
+                    <span>🌅 Morning Launch</span>
+                    <span class="text-[9px] text-stone-400 font-bold uppercase tracking-widest bg-stone-50 px-2 py-1 rounded">Rhythm</span>
+                </h3>
+                <div id="morningContainer" class="space-y-8"></div>
+            </div>
+            <div class="bg-white rounded-[2rem] border border-stone-200 p-8 border-t-4 border-t-orange-500">
+                <h3 class="text-md font-black text-stone-800 mb-8 flex justify-between items-center">
+                    <span>☀️ Daytime Work</span>
+                    <span class="text-[9px] text-stone-400 font-bold uppercase tracking-widest bg-stone-50 px-2 py-1 rounded">Flow</span>
+                </h3>
+                <div id="daytimeContainer" class="space-y-8"></div>
+            </div>
+            <div class="bg-white rounded-[2rem] border border-stone-200 p-8 border-t-4 border-t-indigo-500">
+                <h3 class="text-md font-black text-stone-800 mb-8 flex justify-between items-center">
+                    <span>🌙 Evening Landing</span>
+                    <span class="text-[9px] text-stone-400 font-bold uppercase tracking-widest bg-stone-50 px-2 py-1 rounded">Recovery</span>
+                </h3>
+                <div id="eveningContainer" class="space-y-8"></div>
+            </div>
+        </div>
+
+        <!-- Progress so far + Commitment Gallery (see all saved weeks at once) -->
+        <section class="bg-white rounded-[2.5rem] p-10 border border-stone-200 shadow-sm space-y-8">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                    <h2 class="text-2xl font-black text-stone-800">Progress so far</h2>
+                    <p class="text-stone-500 text-sm mt-1">View and check every week you’ve saved in one place.</p>
+                </div>
+                <div id="progressSoFarSummary" class="flex items-center gap-4 text-sm">
+                    <span class="text-stone-400 font-medium">—</span>
+                </div>
+            </div>
+            <div class="border-t border-stone-100 pt-8">
+                <h3 class="text-lg font-bold text-stone-700 mb-4 flex items-center gap-2">
+                    <span>Commitment Gallery</span>
+                    <span class="text-[10px] font-bold text-stone-400 uppercase tracking-widest bg-stone-100 px-2 py-1 rounded">All weeks at once</span>
+                </h3>
+                <div id="historyList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                    <!-- Archived Weeks Here -->
+                </div>
+            </div>
+        </section>
+
+    </div>
+
+    <!-- Feedback Modal -->
+    <div id="aiModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay">
+        <div class="bg-white rounded-[2.5rem] max-w-lg w-full shadow-2xl overflow-hidden animate-in fade-in zoom-in duration-300">
+            <div class="bg-stone-900 p-6 text-white flex justify-between items-center">
+                <h3 id="modalTitle" class="text-xl font-bold">Insights ✨</h3>
+                <button onclick="closeModal()" class="text-stone-400 hover:text-white transition-colors">✕</button>
+            </div>
+            <div id="modalBody" class="p-10 text-stone-700 space-y-4 max-h-[60vh] overflow-y-auto leading-relaxed text-sm"></div>
+            <div class="p-8 bg-stone-50 border-t border-stone-100 flex justify-end">
+                <button onclick="closeModal()" class="bg-stone-900 text-white px-10 py-4 rounded-2xl font-black text-sm transition-transform active:scale-95">CONTINUE MISSION</button>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { signInWithCustomToken, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { doc, setDoc, getDoc, collection, onSnapshot, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const { auth, db, appId } = window.firebaseData || {};
+        const isLocalPreview = window.__LOCAL_PREVIEW__ === true;
+        const apiKey = "";
+        const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+        const ARCHIVES_STORAGE_KEY = 'rythm-register-archives';
+
+        function getLocalArchives() {
+            try {
+                const raw = localStorage.getItem(ARCHIVES_STORAGE_KEY);
+                return raw ? JSON.parse(raw) : [];
+            } catch (e) { return []; }
+        }
+        function saveLocalArchives(archives) {
+            try {
+                localStorage.setItem(ARCHIVES_STORAGE_KEY, JSON.stringify(archives));
+            } catch (e) { console.error(e); }
+        }
+
+        const INITIAL_DATA = {
+            weekOf: '',
+            dailyGoals: Array(7).fill(''),
+            morning: [
+                { id: 'm1', name: 'Hydration', checks: Array(7).fill(false), streak: 0 },
+                { id: 'm2', name: 'Movement', checks: Array(7).fill(false), streak: 0 },
+                { id: 'm3', name: 'Mindfulness', checks: Array(7).fill(false), streak: 0 }
+            ],
+            daytime: [
+                { id: 'd1', name: 'Deep Work', checks: Array(7).fill(false), streak: 0 },
+                { id: 'd2', name: 'Focused Study', checks: Array(7).fill(false), streak: 0 }
+            ],
+            evening: [
+                { id: 'e1', name: 'Shutdown Ritual', checks: Array(7).fill(false), streak: 0 },
+                { id: 'e2', name: 'Reading', checks: Array(7).fill(false), streak: 0 }
+            ]
+        };
+
+        let appData = JSON.parse(JSON.stringify(INITIAL_DATA));
+        let currentUser = null;
+        let mainChart = null;
+
+        // --- BOOTSTRAP ---
+        async function startApp() {
+            // Local preview: skip Firebase auth and just render UI with in-memory state
+            if (isLocalPreview) {
+                console.warn('Running in local preview mode (no Firebase).');
+                appData.weekOf = calculateWeekRange(new Date());
+                document.getElementById('app').classList.remove('opacity-0');
+                renderEverything();
+                initChart();
+                initHistoryListener();
+                return;
+            }
+
+            // Rule 3: Auth Before Queries
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (err) { console.error("Auth init failed", err); }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    currentUser = user;
+                    document.getElementById('app').classList.remove('opacity-0');
+                    syncWithCloud();
+                    initHistoryListener();
+                }
+            });
+        }
+
+        // --- DATA SYNC (Firestore) ---
+        async function syncWithCloud() {
+            if (isLocalPreview || !currentUser) return;
+            
+            // Rule 1: Strict Paths
+            const currentDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'current', 'week_data');
+            
+            // Initial load
+            const snap = await getDoc(currentDocRef);
+            if (snap.exists()) {
+                appData = snap.data();
+            } else {
+                appData.weekOf = calculateWeekRange(new Date());
+                await saveCurrentState();
+            }
+            
+            renderEverything();
+            initChart();
+        }
+
+        async function saveCurrentState() {
+            // In local preview we only update in-memory state & UI.
+            if (isLocalPreview) {
+                updateStreakLogic();
+                refreshStats();
+                const statusEl = document.getElementById('syncStatus');
+                if (statusEl) {
+                    statusEl.innerText = 'Local Preview (no sync)';
+                    statusEl.classList.remove('text-amber-400');
+                    statusEl.classList.add('text-stone-300');
+                }
+                return;
+            }
+
+            if (!currentUser) return;
+            const statusEl = document.getElementById('syncStatus');
+            statusEl.innerText = 'Syncing...';
+            statusEl.classList.add('text-amber-400');
+
+            updateStreakLogic();
+            
+            const currentDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'current', 'week_data');
+            try {
+                await setDoc(currentDocRef, { ...appData, updatedAt: serverTimestamp() });
+                statusEl.innerText = 'Synced to Cloud';
+                statusEl.classList.remove('text-amber-400');
+                statusEl.classList.add('text-stone-300');
+                refreshStats();
+            } catch (e) {
+                statusEl.innerText = 'Sync Error';
+                console.error(e);
+            }
+        }
+
+        function renderGalleryAndSummary(archives) {
+            const list = document.getElementById('historyList');
+            const summaryEl = document.getElementById('progressSoFarSummary');
+            if (!list) return;
+
+            const count = archives.length;
+            const avgScore = count === 0 ? 0 : Math.round(
+                archives.reduce((sum, d) => sum + calculateTotalScore(d), 0) / count
+            );
+
+            if (summaryEl) {
+                if (count === 0) {
+                    summaryEl.innerHTML = '<span class="text-stone-400 font-medium">No weeks saved yet</span>';
+                } else {
+                    summaryEl.innerHTML = `<span class="text-stone-600 font-bold">${count} week${count !== 1 ? 's' : ''} saved</span><span class="text-stone-400">·</span><span class="text-stone-600 font-bold">Avg ${avgScore}%</span>`;
+                }
+            }
+
+            list.innerHTML = '';
+            if (count === 0) {
+                list.innerHTML = '<div class="col-span-full py-16 text-center text-stone-400 text-sm border-2 border-dashed border-stone-100 rounded-[2rem]">No weeks saved yet. Use <strong>Archive & Start New Week</strong> above to store your first week here and see all at once.</div>';
+                return;
+            }
+
+            archives.forEach((data) => {
+                const score = calculateTotalScore(data);
+                const card = document.createElement('div');
+                card.className = "bg-stone-50 border border-stone-200 p-6 rounded-[2rem] hover:border-stone-400 transition-all cursor-pointer group";
+                card.onclick = () => openArchiveDetails(data);
+                card.innerHTML = `
+                    <div class="flex justify-between items-start mb-4">
+                        <span class="text-[9px] font-black text-stone-400 uppercase tracking-widest">${data.weekOf || 'Legacy Week'}</span>
+                        <span class="text-xl font-black text-stone-800">${score}%</span>
+                    </div>
+                    <div class="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
+                        <div class="bg-stone-950 h-full transition-all duration-1000" style="width: ${score}%"></div>
+                    </div>
+                    <p class="mt-4 text-[10px] text-stone-400 font-bold uppercase opacity-0 group-hover:opacity-100 transition-opacity">View details →</p>
+                `;
+                list.appendChild(card);
+            });
+        }
+
+        function initHistoryListener() {
+            const list = document.getElementById('historyList');
+
+            if (isLocalPreview) {
+                const archives = getLocalArchives();
+                renderGalleryAndSummary(archives);
+                return;
+            }
+
+            const historyColl = collection(db, 'artifacts', appId, 'users', currentUser.uid, 'history');
+            onSnapshot(historyColl, (snap) => {
+                const archives = [];
+                snap.forEach(docSnap => archives.push(docSnap.data()));
+                renderGalleryAndSummary(archives);
+            }, (err) => console.error("History fetch error", err));
+        }
+
+        // --- ACTIONS ---
+        window.archiveCurrentWeek = async () => {
+            if (!confirm("Confirm archiving this week?")) return;
+
+            // Local preview: save current week to localStorage so you can see all at once, then reset.
+            if (isLocalPreview) {
+                const archiveEntry = JSON.parse(JSON.stringify({
+                    ...appData,
+                    archivedAt: new Date().toISOString()
+                }));
+                const archives = getLocalArchives();
+                archives.unshift(archiveEntry);
+                saveLocalArchives(archives);
+
+                appData.dailyGoals = Array(7).fill('');
+                ['morning', 'daytime', 'evening'].forEach(cat => {
+                    appData[cat].forEach(item => {
+                        item.checks = Array(7).fill(false);
+                    });
+                });
+                appData.weekOf = calculateWeekRange(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+                saveCurrentState();
+                renderEverything();
+                renderGalleryAndSummary(getLocalArchives());
+                alert("Week saved. You can see it (and all past weeks) in Progress so far below.");
+                return;
+            }
+            
+            const historyColl = collection(db, 'artifacts', appId, 'users', currentUser.uid, 'history');
+            await addDoc(historyColl, { ...appData, archivedAt: new Date().toISOString() });
+
+            // Reset current, but keep habits names
+            appData.dailyGoals = Array(7).fill('');
+            ['morning', 'daytime', 'evening'].forEach(cat => {
+                appData[cat].forEach(item => {
+                    item.checks = Array(7).fill(false);
+                });
+            });
+            appData.weekOf = calculateWeekRange(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+            
+            await saveCurrentState();
+            renderEverything();
+            alert("Week archived. Fresh start initialized!");
+        };
+
+        window.toggleAction = (category, itemId, dayIdx) => {
+            const item = appData[category].find(i => i.id === itemId);
+            if (item) {
+                item.checks[dayIdx] = !item.checks[dayIdx];
+                saveCurrentState();
+                renderRhythms();
+                renderDailyGoals(); 
+            }
+        };
+
+        window.updateGoalText = (idx, val) => {
+            appData.dailyGoals[idx] = val;
+            saveCurrentState();
+            renderDailyGoals(); 
+        };
+
+        // --- UI RENDERING ---
+        function renderEverything() {
+            renderDailyGoals();
+            renderRhythms();
+            const weekInp = document.getElementById('weekOfInput');
+            weekInp.value = appData.weekOf;
+            weekInp.onblur = (e) => { appData.weekOf = e.target.value; saveCurrentState(); };
+            refreshStats();
+        }
+
+        function renderDailyGoals() {
+            const grid = document.getElementById('dailyGoalsGrid');
+            grid.innerHTML = '';
+            DAYS.forEach((day, i) => {
+                const dayProgress = getDayProgress(i);
+                const card = document.createElement('div');
+                card.className = "bg-white p-5 rounded-[1.5rem] border border-stone-200 shadow-sm flex flex-col gap-3 group transition-all hover:border-stone-400";
+                card.innerHTML = `
+                    <div class="flex justify-between items-center">
+                        <span class="text-[9px] font-black text-stone-400 uppercase tracking-widest">${day}</span>
+                        <div class="w-1.5 h-1.5 rounded-full ${dayProgress > 75 ? 'bg-emerald-400' : dayProgress > 25 ? 'bg-amber-400' : 'bg-stone-200'}"></div>
+                    </div>
+                    <textarea class="bg-transparent text-[11px] font-bold border-none outline-none resize-none h-14 w-full placeholder-stone-200 leading-tight" 
+                              placeholder="Set goal..." 
+                              oninput="updateGoalText(${i}, this.value)">${appData.dailyGoals[i] || ''}</textarea>
+                    <div class="w-full bg-stone-50 h-1.5 rounded-full overflow-hidden">
+                        <div class="bg-stone-900 h-full transition-all duration-500" style="width: ${dayProgress}%"></div>
+                    </div>
+                `;
+                grid.appendChild(card);
+            });
+        }
+
+        function renderRhythms() {
+            ['morning', 'daytime', 'evening'].forEach(cat => {
+                const div = document.getElementById(`${cat}Container`);
+                div.innerHTML = '';
+                const color = cat === 'morning' ? 'bg-amber-400' : cat === 'daytime' ? 'bg-orange-500' : 'bg-indigo-500';
+                
+                appData[cat].forEach(item => {
+                    const row = document.createElement('div');
+                    row.className = "space-y-3";
+                    
+                    let dotsHtml = '<div class="flex justify-between items-center px-1">';
+                    item.checks.forEach((c, i) => {
+                        dotsHtml += `
+                            <div onclick="toggleAction('${cat}', '${item.id}', ${i})" 
+                                 class="toggle-circle w-7 h-7 rounded-full cursor-pointer flex items-center justify-center border border-stone-100 ${c ? color : 'bg-stone-50'} ${c ? 'active' : ''}">
+                                 <span class="text-[9px] font-black ${c ? 'text-white' : 'text-stone-300'}">${DAYS[i][0]}</span>
+                            </div>`;
+                    });
+                    dotsHtml += '</div>';
+
+                    row.innerHTML = `
+                        <div class="flex justify-between items-center px-2">
+                            <span class="text-[10px] font-black text-stone-600 uppercase tracking-tighter">${item.name}</span>
+                            <span class="text-[10px] font-black ${item.streak > 0 ? 'text-orange-500 streak-fire' : 'text-stone-200'}">
+                                ${item.streak > 0 ? '🔥 ' + item.streak : '—'}
+                            </span>
+                        </div>
+                        ${dotsHtml}
+                    `;
+                    div.appendChild(row);
+                });
+            });
+        }
+
+        // --- LOGIC UTILS ---
+        function updateStreakLogic() {
+            const todayIdx = (new Date().getDay() + 6) % 7;
+            ['morning', 'daytime', 'evening'].forEach(cat => {
+                appData[cat].forEach(item => {
+                    let streak = 0;
+                    for (let i = todayIdx; i >= 0; i--) {
+                        if (item.checks[i]) streak++;
+                        else if (i < todayIdx) break; 
+                    }
+                    item.streak = streak;
+                });
+            });
+        }
+
+        function getDayProgress(idx) {
+            let total = 0, checks = 0;
+            ['morning', 'daytime', 'evening'].forEach(cat => {
+                appData[cat].forEach(item => {
+                    total++;
+                    if (item.checks[idx]) checks++;
+                });
+            });
+            return total === 0 ? 0 : Math.round((checks / total) * 100);
+        }
+
+        function calculateTotalScore(data) {
+            let total = 0, checks = 0;
+            ['morning', 'daytime', 'evening'].forEach(cat => {
+                data[cat].forEach(item => {
+                    total += 7;
+                    item.checks.forEach(c => { if (c) checks++; });
+                });
+            });
+            return total === 0 ? 0 : Math.round((checks / total) * 100);
+        }
+
+        function calculateWeeklyTotalsArray() {
+            const totals = Array(7).fill(0);
+            ['morning', 'daytime', 'evening'].forEach(cat => {
+                appData[cat].forEach(item => {
+                    item.checks.forEach((c, idx) => { if (c) totals[idx]++; });
+                });
+            });
+            return totals;
+        }
+
+        function refreshStats() {
+            const score = calculateTotalScore(appData);
+            document.getElementById('overallScore').innerText = `COMMITMENT: ${score}%`;
+            if (mainChart) {
+                mainChart.data.datasets[0].data = calculateWeeklyTotalsArray();
+                mainChart.update();
+            }
+        }
+
+        function calculateWeekRange(date) {
+            const start = new Date(date);
+            start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+            const end = new Date(start);
+            end.setDate(end.getDate() + 6);
+            return `${start.toLocaleDateString(undefined, {month:'short', day:'numeric'})} - ${end.toLocaleDateString(undefined, {month:'short', day:'numeric'})}`;
+        }
+
+        // --- CHARTING ---
+        function initChart() {
+            const ctx = document.getElementById('progressChart').getContext('2d');
+            mainChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: DAYS,
+                    datasets: [{
+                        label: 'Total Habits Met',
+                        data: calculateWeeklyTotalsArray(),
+                        backgroundColor: '#1c1917', borderRadius: 4, barPercentage: 0.3
+                    }]
+                },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: { 
+                        y: { beginAtZero: true, max: 10, grid: { color: '#f5f5f4' }, ticks: { font: { size: 9, weight: 'bold' } } }, 
+                        x: { grid: { display: false }, ticks: { font: { size: 9, weight: 'bold' } } } 
+                    }
+                }
+            });
+        }
+
+        // --- GEMINI INTELLIGENCE ---
+        async function fetchGemini(prompt, sys) {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], systemInstruction: { parts: [{ text: sys }] } })
+            });
+            const d = await res.json();
+            return d.candidates?.[0]?.content?.parts?.[0]?.text;
+        }
+
+        window.runGeminiReview = async () => {
+            showModal("Syncing Data & Analyzing... ✨", "<div class='py-20 flex flex-col items-center gap-4'><div class='w-8 h-8 border-4 border-stone-900 border-t-emerald-500 rounded-full animate-spin'></div><p class='text-[10px] font-black uppercase text-stone-400'>Identifying Goal Alignment Patterns</p></div>");
+            const prompt = `Review this user's productivity data from their Register:
+            Week: ${appData.weekOf}
+            Daily Big Wins: ${JSON.stringify(appData.dailyGoals)}
+            Habit completion counts (Mon-Sun): ${calculateWeeklyTotalsArray().join(', ')}
+            
+            Synthesize if the routine completions (rhythms) are effectively supporting the specific "Daily Big Wins". 
+            Provide 2 paragraphs:
+            1. An "Alignment Score" assessment.
+            2. One tactical advice to improve consistency.`;
+            
+            try {
+                const text = await fetchGemini(prompt, "You are a performance psychologist focused on habit alignment.");
+                document.getElementById('aiSummary').innerText = text;
+                showModal("Commitment Analysis ✨", `<div class="text-xs leading-relaxed font-medium">${text.replace(/\n/g, '<br>')}</div>`);
+            } catch (e) { showModal("Error", "Intelligence layer unavailable. Check API key."); }
+        };
+
+        window.playMotivation = async () => {
+            const today = (new Date().getDay() + 6) % 7;
+            const goal = appData.dailyGoals[today] || "building consistency";
+            const prompt = `Give a 20-word intense, warrior-poet style pep talk for today's goal: "${goal}".`;
+            try {
+                const text = await fetchGemini(prompt, "You are a grit-focused mentor.");
+                const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: `Speak with fire and intensity: ${text}` }] }],
+                        generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Fenrir" } } } },
+                        model: "gemini-2.5-flash-preview-tts"
+                    })
+                });
+                const d = await ttsRes.json();
+                const b64 = d.candidates[0].content.parts[0].inlineData.data;
+                const binary = atob(b64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                const wavHeader = new ArrayBuffer(44);
+                const v = new DataView(wavHeader);
+                v.setUint32(0, 0x52494646, false); v.setUint32(4, 36 + bytes.length, true);
+                v.setUint32(8, 0x57415645, false); v.setUint32(12, 0x666d7420, false);
+                v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+                v.setUint32(24, 24000, true); v.setUint32(28, 48000, true);
+                v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+                v.setUint32(36, 0x64617461, false); v.setUint32(40, bytes.length, true);
+                const blob = new Blob([wavHeader, bytes], { type: 'audio/wav' });
+                new Audio(URL.createObjectURL(blob)).play();
+            } catch (e) { console.error(e); }
+        };
+
+        // --- UI UTILS ---
+        window.showModal = (title, body) => {
+            document.getElementById('modalTitle').innerHTML = title;
+            document.getElementById('modalBody').innerHTML = body;
+            document.getElementById('aiModal').classList.remove('hidden');
+        };
+        window.closeModal = () => document.getElementById('aiModal').classList.add('hidden');
+
+        function openArchiveDetails(data) {
+            let winHtml = `<p class='text-[10px] font-black uppercase text-stone-400 mb-2'>Goal Performance</p><ul class='space-y-2 mb-6'>`;
+            data.dailyGoals.forEach((g, i) => { if(g) winHtml += `<li class='text-[11px]'><b>${DAYS[i]}:</b> ${g}</li>`; });
+            winHtml += `</ul>`;
+            winHtml += `<div class='grid grid-cols-3 gap-4 border-t pt-4'>`;
+            ['morning', 'daytime', 'evening'].forEach(c => {
+                winHtml += `<div class='text-[9px]'><p class='font-black uppercase mb-1'>${c}</p>${data[c].map(it => `${it.name}: ${it.checks.filter(x=>x).length}/7`).join('<br>')}</div>`;
+            });
+            winHtml += `</div>`;
+            showModal(`Historical View: ${data.weekOf}`, winHtml);
+        }
+
+        startApp();
+    </script>
+</body>
+</html>
+
